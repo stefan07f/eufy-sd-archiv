@@ -12,7 +12,7 @@
 //  - Entschlüsseln: nur die ersten 128 Byte jedes Keyframes, AES-128-ECB,
 //    Schlüssel = erste 16 Byte von getImageKey(seriennummer, p2p_did, code).
 
-import { writeFileSync, mkdirSync, existsSync, renameSync, rmSync, readFileSync, appendFileSync, copyFileSync } from "node:fs";
+import { writeFileSync, mkdirSync, existsSync, renameSync, rmSync, readFileSync, appendFileSync, copyFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv } from "node:crypto";
 import { createRequire } from "node:module";
@@ -112,6 +112,23 @@ function zerlege(buf) {
   return pakete;
 }
 
+// erwartete Bildzahl aus der Clip-Länge (ca. 15 fps); 0 wenn unbekannt
+function sollBilder(c) {
+  const a = Date.parse(c.start_time.replace(" ", "T")), e = Date.parse(String(c.end_time || "").replace(" ", "T"));
+  return a && e && e > a ? Math.round(((e - a) / 1000) * 15) : 0;
+}
+
+// Videobilder ab dem ersten Schlüsselbild zählen (ohne zu entschlüsseln)
+function zaehleBilder(roh) {
+  let n = 0, start = false;
+  for (const p of zerlege(roh)) {
+    if (p.cmd !== 1300 || p.data.length <= 22) continue;
+    if (!start && (p.data.readUInt8(4) & 1) === 1) start = true;
+    if (start) n++;
+  }
+  return n;
+}
+
 function baueMp4(roh, sn, did, code, ziel) {
   const key = Buffer.from(getImageKey(sn, did, code), "utf-8").subarray(0, 16);
   const video = [], audio = [], ts = [];
@@ -119,16 +136,22 @@ function baueMp4(roh, sn, did, code, ziel) {
   for (const p of zerlege(roh)) {
     if (p.cmd === 1300 && p.data.length > 22) {
       const body = Buffer.from(p.data.subarray(22));
-      if ((p.data.readUInt8(4) & 1) === 1 && body.length >= 128) {
+      const key1 = (p.data.readUInt8(4) & 1) === 1 && body.length >= 128;
+      if (key1) {
         const d = createDecipheriv("aes-128-ecb", key, null); d.setAutoPadding(false);
         Buffer.concat([d.update(body.subarray(0, 128)), d.final()]).copy(body, 0);
-        if (video.length === 0) hevc = (body.readUInt8(4) >> 1 & 0x3f) === 32; // VPS → HEVC, sonst H.264
+      }
+      if (video.length === 0) {
+        // erst ab einem Schlüsselbild mit Parametersätzen (HEVC-VPS 32 oder H.264-SPS 7) – sonst kann ffmpeg nicht dekodieren
+        const typH = body.readUInt8(4) >> 1 & 0x3f, typA = body.readUInt8(4) & 0x1f;
+        if (!key1 || (typH !== 32 && typA !== 7)) continue;
+        hevc = typH === 32;
       }
       video.push(body);
       ts.push(p.data.readUInt32LE(14));
     } else if (p.cmd === 1301 && p.data.length > 16) audio.push(p.data.subarray(16));
   }
-  if (!video.length) throw new Error("keine Videoframes");
+  if (!video.length) throw new Error("keine dekodierbaren Videoframes (Anfang fehlt)");
   const fps = ts.length > 1 && ts.at(-1) > ts[0] ? ((ts.length - 1) * 1000) / (ts.at(-1) - ts[0]) : 15;
   const tmp = join(HIER, "roh", "dl");
   mkdirSync(tmp, { recursive: true });
@@ -159,11 +182,11 @@ async function ladeClip(st, dev, clip) {
   st.p2pSession.sendCommandWithString({ commandType: 1024, strValue: clip.storage_path, strValueSub: st.rawStation.member.admin_user_id, channel: dev.getChannel() },
     { command: { name: "deviceStartDownload", value: { path: clip.storage_path } } });
   const t0 = Date.now();
-  // fertig: 1304 empfangen, oder 6 s keine neuen Daten nachdem welche kamen; max. 180 s
+  // fertig: 1304 empfangen, oder 10 s keine neuen Daten nachdem welche kamen; max. 180 s
   while (true) {
     await warte(0.5);
     if (ms.fertig) { await warte(1); break; }
-    if (ms.teile.length && Date.now() - ms.letzte > 6000) break;
+    if (ms.teile.length && Date.now() - ms.letzte > 10000) break;
     if (!ms.teile.length && Date.now() - t0 > 30000) break;
     if (Date.now() - t0 > 180000) break;
   }
@@ -195,16 +218,29 @@ for (const st of stationen) {
     for (const [i, c] of clips.entries()) {
       const ziel = join(ZIEL, c.start_time.slice(0, 10), `${st.getName()}_${c.start_time.slice(11).replaceAll(":", "")}.mp4`);
       const schluessel = `${st.getSerial()}:${c.record_id}`;
-      if (existsSync(ziel) || geladen.has(schluessel)) { vorhanden++; continue; }
-      process.stdout.write(`    [${i + 1}/${clips.length}] ${c.start_time.slice(11)} … `);
+      const soll = sollBilder(c);
+      // vorhandene Datei, die viel zu klein ist (abgebrochener Download einer älteren Version), wird neu geladen
+      const rumpf = existsSync(ziel) && soll >= 45 && statSync(ziel).size < 150000;
+      if (!rumpf && (existsSync(ziel) || geladen.has(schluessel))) { vorhanden++; continue; }
+      process.stdout.write(`    [${i + 1}/${clips.length}] ${c.start_time.slice(11)}${rumpf ? " (neu, war unvollständig)" : ""} … `);
       try {
-        let r;
-        try { r = await ladeClip(st, dev, c); }
-        catch (e) { await warte(3); r = await ladeClip(st, dev, c); } // ein zweiter Versuch
-        const info = baueMp4(r.roh, st.getSerial(), st.rawStation.p2p_did, r.code, ziel);
+        // bis zu 3 Versuche; ein Versuch gilt als vollständig, wenn er mind. 60 % der erwarteten Bilder liefert
+        let best = null, letzterFehler = null;
+        for (let v = 1; v <= 3; v++) {
+          try {
+            const r = await ladeClip(st, dev, c);
+            const n = zaehleBilder(r.roh);
+            if (!best || n > best.n) best = { r, n };
+            if (n >= soll * 0.6) break;
+          } catch (e) { letzterFehler = e; }
+          await warte(3);
+        }
+        if (!best) throw letzterFehler;
+        const info = baueMp4(best.r.roh, st.getSerial(), st.rawStation.p2p_did, best.r.code, ziel);
         ok++;
-        merke(schluessel);
-        console.log(`ok (${info.frames} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
+        const ganz = info.frames >= soll * 0.6;
+        if (ganz) merke(schluessel); // unvollständige beim nächsten Lauf erneut versuchen
+        console.log(`${ganz ? "ok" : "UNVOLLSTÄNDIG"} (${info.frames}/${soll} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
       } catch (e) {
         fehler++;
         console.log(`FEHLER: ${e.message}`);
