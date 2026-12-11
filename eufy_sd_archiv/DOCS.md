@@ -1,38 +1,48 @@
-# Eufy SD-Archiv
+# Eufy SD Archive
 
-Holt die Ereignis-Clips von der SD-Karte eigenständiger Eufy-Kameras (getestet: Floodlight Cam E340 / T8425, ohne HomeBase, ohne Cloud-Abo) und speichert sie als MP4 mit Ton, sortiert nach Tag:
+Fetches the event clips from the SD card of standalone Eufy cameras (tested: Floodlight Cam E340 / T8425, no HomeBase, no cloud subscription) and saves them as MP4 with audio, sorted by day:
 
-    /media/eufy/2026-10-12/Haustuer_143025.mp4
+    /media/eufy/2026-10-12/FrontDoor_143025.mp4
 
-Die Clips sind im Home-Assistant-Medienbrowser unter „Lokale Medien → eufy“ sichtbar.
+The clips show up in the Home Assistant media browser under "Local media → eufy".
 
-## Optionen
-- **email / password**: Eufy-Konto. Empfohlen: ein zweites Konto, dem die Kameras als Gast freigegeben sind.
-- **land**: Region des Kontos (z. B. `DE`).
-- **kameras**: Namen der Kameras wie in der Eufy-App; leer = alle.
-- **start_datum**: optional, `JJJJ-MM-TT`. Beim ersten Start wird einmalig alles ab diesem Tag nachgeholt (alles, was noch auf der SD-Karte liegt). Danach läuft nur noch der regelmäßige Abgleich. Während des Nachholens werden fertige Clips alle 5 Minuten hochgeladen.
-- **vorrang_von / vorrang_bis**: optional, `JJJJ-MM-TT`. Dieser Zeitraum wird beim Nachholen zuerst geholt (z. B. die wichtigen Wochen), danach der Rest ab `start_datum`. `vorrang_bis` leer = bis heute.
-- **tage_rueckwirkend**: wie viele Tage bei jedem Durchlauf geprüft werden. Schon geladene Clips werden übersprungen.
-- **intervall_minuten**: Abstand zwischen zwei regelmäßigen Durchläufen (Absicherung).
-- **bei_ereignis**: `true` = ein Wächter bleibt mit Eufy verbunden und lädt nach jeder Bewegungs-/Personen-/Klingelmeldung (90 s später) die neuen Clips des Tages.
-- **ziel**: lokaler Ordner (`/media/…` oder `/share/…`). Hier landen die Clips immer zuerst.
-- **speicher**: `lokal`, `nextcloud` oder `gdrive`. Bei Nextcloud/Google Drive wird nach jedem Durchlauf hochgeladen.
-- **lokal_behalten**: `true` = lokale Kopie bleibt; `false` = nach dem Upload lokal löschen. Schon geladene Clips merkt sich das Add-on in `/data/geladen.txt`, sie werden nicht erneut heruntergeladen.
+## Options
+
+The option names are German; this is what they mean.
+
+- **email / password**: Eufy account. Recommended: a second account that the cameras are shared with as a guest.
+- **land**: country/region of the account (e.g. `DE`, `US`).
+- **kameras** (cameras): camera names as shown in the Eufy app; empty = all.
+- **start_datum** (start date): optional, `YYYY-MM-DD`. On the first start, everything from this day on is downloaded once (everything still on the SD card). After that only the regular sync runs. During this backfill, finished clips are uploaded every 5 minutes.
+- **vorrang_von / vorrang_bis** (priority from / to): optional, `YYYY-MM-DD`. This range is fetched first during the backfill (e.g. the weeks that matter most), then the rest from `start_datum`. Empty `vorrang_bis` = until today.
+- **tage_rueckwirkend** (days back): how many days are checked on every run. Clips that are already downloaded are skipped.
+- **intervall_minuten** (interval in minutes): time between two regular runs (safety net).
+- **bei_ereignis** (on event): `true` = a watcher stays connected to Eufy and, 90 s after every motion, person or doorbell event, downloads the new clips of the day.
+- **ziel** (target): local folder (`/media/…` or `/share/…`). Clips always land here first.
+- **speicher** (storage): `lokal` (local), `nextcloud` or `gdrive`. With Nextcloud or Google Drive the clips are uploaded after every run; a clip that was re-downloaded in full replaces the older copy.
+- **lokal_behalten** (keep local copy): `true` = the local copy stays; `false` = deleted locally after upload. Downloaded clips are remembered in `/data/geladen.txt` and not downloaded again.
 
 ### Nextcloud
-- **nextcloud_url**: z. B. `https://cloud.example.org`
-- **nextcloud_benutzer**: Benutzername
-- **nextcloud_app_passwort**: ein App-Passwort (Nextcloud → Einstellungen → Sicherheit → „Neues App-Passwort“), nicht das Login-Passwort
-- **nextcloud_ordner**: Zielordner in der Nextcloud, wird angelegt
+- **nextcloud_url**: e.g. `https://cloud.example.org`
+- **nextcloud_benutzer** (user): user name
+- **nextcloud_app_passwort** (app password): an app password (Nextcloud → Settings → Security → "Create new app password"), not the login password
+- **nextcloud_ordner** (folder): target folder in Nextcloud, created if missing
 
 ### Google Drive
-- **gdrive_token**: einmalig an einem Rechner mit rclone erzeugen: `rclone authorize "drive" "drive.file"` → im Browser anmelden → die ausgegebene JSON-Zeile `{"access_token":…}` komplett hier einfügen. Mit `drive.file` sieht das Add-on nur die eigenen hochgeladenen Dateien.
-- **gdrive_ordner**: Zielordner in Google Drive
+- **gdrive_token**: create once on a computer with rclone: `rclone authorize "drive" "drive.file"` → sign in in the browser → paste the whole JSON line `{"access_token":…}` it prints. With the `drive.file` scope the add-on only sees the files it uploaded itself.
+- **gdrive_ordner** (folder): target folder in Google Drive
 
-## Hinweis bei der ersten Anmeldung
-Fordert Eufy einen Bestätigungscode an, schlägt die erste Anmeldung fehl (Log). Dann einmal am Rechner mit `node videos.mjs` anmelden oder den Code abwarten – die Sitzung wird unter `/data` gespeichert.
+## First login
 
-## Funktionsweise
-- Liste: P2P `CMD_DATABASE_QUERY_LOCAL` (10017) mit `start_time: "0"`, tageweise, Blättern über `end_id`.
-- Download: `CMD_DOWNLOAD_VIDEO` (1024); die Antwort enthält einen 10-stelligen Code, die Frames kommen auf Kanal 100+Kanal.
-- Entschlüsselung: nur die ersten 128 Byte jedes Keyframes, AES-128-ECB, Schlüssel aus Seriennummer, P2P-ID und Code (wie bei den Vorschaubildern).
+If Eufy asks for a verification code, the first login fails (see the log). Log in once on a computer with `node videos.mjs`, or wait for the code; the session is stored under `/data`.
+
+Only one P2P session per camera works reliably. Don't run the command-line tool against the same camera while the add-on is downloading.
+
+## How it works
+
+- **List**: P2P `CMD_DATABASE_QUERY_LOCAL` (10017) with `start_time: "0"`, one day per query, paging via `end_id`.
+- **Download**: `CMD_DOWNLOAD_VIDEO` (1024). The reply contains a 10-character code; the frames arrive on channel 100 + device channel and end with `CMD_DOWNLOAD_FINISH` (1304). The library's automatic download cancel (1051) after 5 s is suppressed, otherwise only about 10 s of each clip would arrive.
+- **Decryption**: only the first 128 bytes of each keyframe, AES-128-ECB. The key is derived from the serial number, the P2P ID and the code, the same way as for the snapshots.
+- **Completeness**: the number of frames received is compared with `frame_num` from the camera's database; incomplete clips are fetched again (up to 3 attempts, and again on later runs).
+
+The full protocol description is in the [README](https://github.com/stefan07f/eufy-sd-archiv#how-the-download-and-decryption-work).
