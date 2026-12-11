@@ -10,8 +10,10 @@ Die Clips sind im Home-Assistant-Medienbrowser unter „Lokale Medien → eufy�
 - **email / password**: Eufy-Konto. Empfohlen: ein zweites Konto, dem die Kameras als Gast freigegeben sind.
 - **land**: Region des Kontos (z. B. `DE`).
 - **kameras**: Namen der Kameras wie in der Eufy-App; leer = alle.
+- **start_datum**: optional, `JJJJ-MM-TT`. Beim ersten Start wird einmalig alles ab diesem Tag nachgeholt (alles, was noch auf der SD-Karte liegt). Danach läuft nur noch der regelmäßige Abgleich.
 - **tage_rueckwirkend**: wie viele Tage bei jedem Durchlauf geprüft werden. Schon geladene Clips werden übersprungen.
-- **intervall_minuten**: Abstand zwischen zwei Durchläufen.
+- **intervall_minuten**: Abstand zwischen zwei regelmäßigen Durchläufen (Absicherung).
+- **bei_ereignis**: `true` = ein Wächter bleibt mit Eufy verbunden und lädt nach jeder Bewegungs-/Personen-/Klingelmeldung (90 s später) die neuen Clips des Tages.
 - **ziel**: lokaler Ordner (`/media/…` oder `/share/…`). Hier landen die Clips immer zuerst.
 - **speicher**: `lokal`, `nextcloud` oder `gdrive`. Bei Nextcloud/Google Drive wird nach jedem Durchlauf hochgeladen.
 - **lokal_behalten**: `true` = lokale Kopie bleibt; `false` = nach dem Upload lokal löschen. Schon geladene Clips merkt sich das Add-on in `/data/geladen.txt`, sie werden nicht erneut heruntergeladen.

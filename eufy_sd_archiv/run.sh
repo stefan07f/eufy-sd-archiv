@@ -8,8 +8,11 @@ export EUFY_PASS="$(opt .password)"
 export EUFY_COUNTRY="$(opt .land)"
 export EUFY_SESSION_DIR=/data/eufy-sitzung
 export EUFY_INDEX=/data/geladen.txt
+START="$(opt .start_datum)"
 TAGE="$(opt .tage_rueckwirkend)"
 INTERVALL="$(opt .intervall_minuten)"
+EREIGNIS="$(jq -r '.bei_ereignis' "$OPT")"
+export EUFY_TRIGGER=/tmp/eufy-trigger
 ZIEL="$(opt .ziel)"
 SPEICHER="$(opt .speicher)"
 BEHALTEN="$(jq -r '.lokal_behalten' "$OPT")"
@@ -35,20 +38,51 @@ case "$SPEICHER" in
 esac
 [ -n "$REMOTE" ] && echo "Speicherziel: ${REMOTE} (lokal behalten: ${BEHALTEN})" || echo "Speicherziel: ${ZIEL}"
 
+lade() { # Argumente: Zeitraum-Parameter für videos.mjs
+  if [ ${#KAMERAS[@]} -eq 0 ]; then
+    node /app/videos.mjs "$@" --ziel "$ZIEL" < /dev/null
+  else
+    for K in "${KAMERAS[@]}"; do node /app/videos.mjs "$@" --kamera "$K" --ziel "$ZIEL" < /dev/null; done
+  fi
+}
+
+hochladen() {
+  [ -z "$REMOTE" ] && return
+  if [ "$BEHALTEN" = "true" ]; then
+    rclone copy "$ZIEL" "$REMOTE" --ignore-existing && echo "Upload nach ${REMOTE} ok"
+  else
+    rclone move "$ZIEL" "$REMOTE" --ignore-existing --delete-empty-src-dirs && echo "Verschoben nach ${REMOTE}"
+  fi
+}
+
+# --- Einmaliges Nachholen ab start_datum (danach gemerkt in /data)
+if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}" ]; then
+  echo "[$(date '+%F %T')] Hole alles ab ${START} nach (einmalig, kann Stunden dauern)"
+  lade --von "$START" --bis "$(date +%F)" && touch "/data/nachgeholt_${START}"
+  hochladen
+fi
+
+# --- Wächter für Ereignisse (eigene Sitzung, damit er dem Download nicht in die Quere kommt)
+if [ "$EREIGNIS" = "true" ]; then
+  ( while true; do EUFY_SESSION_DIR=/data/eufy-sitzung-waechter node /app/wache.mjs < /dev/null; sleep 30; done ) &
+fi
+
 while true; do
   echo "[$(date '+%F %T')] Abgleich der letzten ${TAGE} Tage"
-  if [ ${#KAMERAS[@]} -eq 0 ]; then
-    node /app/videos.mjs --tage "$TAGE" --ziel "$ZIEL" < /dev/null
-  else
-    for K in "${KAMERAS[@]}"; do node /app/videos.mjs --tage "$TAGE" --kamera "$K" --ziel "$ZIEL" < /dev/null; done
-  fi
-  if [ -n "$REMOTE" ]; then
-    if [ "$BEHALTEN" = "true" ]; then
-      rclone copy "$ZIEL" "$REMOTE" --ignore-existing --stats-one-line --stats 0 && echo "Upload nach ${REMOTE} ok"
-    else
-      rclone move "$ZIEL" "$REMOTE" --ignore-existing --delete-empty-src-dirs --stats-one-line --stats 0 && echo "Verschoben nach ${REMOTE}"
+  rm -f "$EUFY_TRIGGER"
+  lade --tage "$TAGE"
+  hochladen
+  echo "[$(date '+%F %T')] Nächster Abgleich in ${INTERVALL} Minuten oder nach einem Ereignis"
+  ENDE=$(( $(date +%s) + INTERVALL * 60 ))
+  while [ "$(date +%s)" -lt "$ENDE" ]; do
+    if [ -f "$EUFY_TRIGGER" ]; then
+      echo "[$(date '+%F %T')] Ereignis: $(cat "$EUFY_TRIGGER") – warte 90 s, bis der Clip fertig ist"
+      sleep 90
+      # weitere Ereignisse in der Wartezeit sammeln sich in derselben Datei
+      rm -f "$EUFY_TRIGGER"
+      lade --tage 1
+      hochladen
     fi
-  fi
-  echo "[$(date '+%F %T')] Nächster Abgleich in ${INTERVALL} Minuten"
-  sleep $(( INTERVALL * 60 ))
+    sleep 10
+  done
 done
