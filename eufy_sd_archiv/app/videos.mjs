@@ -13,7 +13,8 @@
 //    Schlüssel = erste 16 Byte von getImageKey(seriennummer, p2p_did, code).
 
 import { writeFileSync, mkdirSync, existsSync, renameSync, rmSync, readFileSync, appendFileSync, copyFileSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createDecipheriv } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -29,22 +30,25 @@ const heute = new Date();
 const isoTag = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const VON = arg("--von", TAGE ? isoTag(new Date(heute.getTime() - Number(TAGE) * 864e5)) : undefined);
 const BIS = arg("--bis", TAGE ? isoTag(heute) : undefined);
-const KAMERA = arg("--kamera");
+// --kamera darf mehrfach vorkommen; ohne Angabe alle Kameras
+const KAMERAS = args.flatMap((a, i) => (a === "--kamera" && args[i + 1] ? [args[i + 1]] : []));
 const ZIEL = arg("--ziel", join(process.cwd(), "clips"));
 if (!VON || !BIS) { console.error("Aufruf: node videos.mjs (--von JJJJ-MM-TT --bis JJJJ-MM-TT | --tage N) [--kamera NAME] [--ziel ORDNER]"); process.exit(1); }
 const warte = (s) => new Promise((r) => setTimeout(r, s * 1000));
+// asynchron, damit die zweite Kamera während ffmpeg/ffprobe weiter Daten empfängt
+const execFileP = promisify(execFile);
 
 // --- Debug-Log: Antworten auf 10017 (Liste) abgreifen
-let listAntwort = null;
+const listAntwort = new Map(); // stationSN -> letzte Antwort (beide Kameras listen parallel)
 const log = {
   trace() {}, info() {}, warn() {}, error() {},
-  debug: (...a) => { for (const x of a) if (x && typeof x.payload === "string" && x.payload.includes('"cmd":10017')) { try { listAntwort = { station: x.stationSN, ...JSON.parse(x.payload) }; } catch {} } },
+  debug: (...a) => { for (const x of a) if (x && typeof x.payload === "string" && x.payload.includes('"cmd":10017')) { try { listAntwort.set(x.stationSN, JSON.parse(x.payload)); } catch {} } },
 };
 const { eufy } = await anmelden({ logging: { level: 4, categories: [{ category: "p2p", level: 1 }] }, log });
 
 function listeAbfrage(st, tag, startTime) {
   return new Promise((resolve) => {
-    listAntwort = null;
+    listAntwort.delete(st.getSerial());
     st.p2pSession.sendCommandWithStringPayload({
       commandType: 1350,
       value: JSON.stringify({ account_id: st.rawStation.member.admin_user_id, cmd: 1306, mChannel: 0, mValue3: 0,
@@ -54,7 +58,7 @@ function listeAbfrage(st, tag, startTime) {
     }, { command: { name: "stationDatabaseQueryLocal" } });
     const t0 = Date.now();
     const iv = setInterval(() => {
-      if (listAntwort && listAntwort.station === st.getSerial()) { clearInterval(iv); resolve(listAntwort); }
+      if (listAntwort.has(st.getSerial())) { clearInterval(iv); resolve(listAntwort.get(st.getSerial())); }
       else if (Date.now() - t0 > 20000) { clearInterval(iv); resolve(null); }
     }, 200);
   });
@@ -125,9 +129,9 @@ function sollBilder(c) {
 }
 
 // Bildzahl einer vorhandenen MP4 (aus dem Header, schnell); bei Fehler über die Dateigröße schätzen (~17 KB/Bild)
-function bilderInDatei(datei) {
+async function bilderInDatei(datei) {
   try {
-    const n = Number(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", datei]).toString().trim());
+    const n = Number((await execFileP("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", datei])).stdout.trim());
     if (n > 0) return n;
   } catch {}
   return statSync(datei).size / 17000;
@@ -144,7 +148,7 @@ function zaehleBilder(roh) {
   return n;
 }
 
-function baueMp4(roh, sn, did, code, ziel) {
+async function baueMp4(roh, sn, did, code, ziel) {
   const key = Buffer.from(getImageKey(sn, did, code), "utf-8").subarray(0, 16);
   const video = [], audio = [], ts = [];
   let hevc = true;
@@ -168,7 +172,7 @@ function baueMp4(roh, sn, did, code, ziel) {
   }
   if (!video.length) throw new Error("keine dekodierbaren Videoframes (Anfang fehlt)");
   const fps = ts.length > 1 && ts.at(-1) > ts[0] ? ((ts.length - 1) * 1000) / (ts.at(-1) - ts[0]) : 15;
-  const tmp = join(HIER, "roh", "dl");
+  const tmp = join(HIER, "roh", "dl", sn); // je Kamera eigener Ordner (parallel)
   mkdirSync(tmp, { recursive: true });
   const vDatei = join(tmp, hevc ? "v.hevc" : "v.h264"), aDatei = join(tmp, "a.aac"), mp4 = join(tmp, "out.mp4");
   writeFileSync(vDatei, Buffer.concat(video));
@@ -178,7 +182,7 @@ function baueMp4(roh, sn, did, code, ziel) {
   ff.push("-c", "copy");
   if (hevc) ff.push("-tag:v", "hvc1");
   ff.push("-movflags", "+faststart", mp4);
-  execFileSync("ffmpeg", ff);
+  await execFileP("ffmpeg", ff);
   mkdirSync(join(ziel, ".."), { recursive: true });
   // erst als .part schreiben, dann umbenennen (rename über Laufwerksgrenzen geht nicht → kopieren)
   const teil = ziel + ".part";
@@ -237,10 +241,12 @@ const merke = (k) => { if (INDEX) { appendFileSync(INDEX, k + "\n"); geladen.add
 
 // --- Hauptteil
 const kompakt = (d) => d.replaceAll("-", "");
-const stationen = (await eufy.getStations()).filter((s) => !KAMERA || s.getName() === KAMERA);
+const stationen = (await eufy.getStations()).filter((s) => !KAMERAS.length || KAMERAS.includes(s.getName()));
 let ok = 0, vorhanden = 0, fehler = 0;
-for (const st of stationen) {
-  console.log(`\n${st.getName()}: verbinde …`);
+// Jede Kamera ist eine eigene Station mit eigener P2P-Verbindung → alle gleichzeitig abarbeiten
+async function ladeStation(st) {
+  const name = st.getName();
+  console.log(`${name}: verbinde …`);
   await verbindeStation(eufy, st);
   haken(st);
   const dev = await eufy.getDevice(st.getSerial());
@@ -249,15 +255,16 @@ for (const st of stationen) {
     const tag = d.toISOString().slice(0, 10);
     const clips = await clipsEinesTages(st, kompakt(tag));
     if (!clips.length) continue;
-    console.log(`  ${tag}: ${clips.length} Clips`);
+    console.log(`  ${name} ${tag}: ${clips.length} Clips`);
     for (const [i, c] of clips.entries()) {
       const ziel = join(ZIEL, c.start_time.slice(0, 10), `${st.getName()}_${c.start_time.slice(11).replaceAll(":", "")}.mp4`);
       const schluessel = `${st.getSerial()}:${c.record_id}`;
       const soll = sollBilder(c);
       // vorhandene Datei, die viel zu klein ist (abgebrochener Download einer älteren Version), wird neu geladen
-      const rumpf = existsSync(ziel) && soll >= 45 && bilderInDatei(ziel) < soll * 0.9; // abgeschnittene Clips älterer Versionen
+      const rumpf = existsSync(ziel) && soll >= 45 && (await bilderInDatei(ziel)) < soll * 0.9; // abgeschnittene Clips älterer Versionen
       if (!rumpf && (existsSync(ziel) || geladen.has(schluessel))) { vorhanden++; continue; }
-      process.stdout.write(`    [${i + 1}/${clips.length}] ${c.start_time.slice(11)}${rumpf ? " (neu, war unvollständig)" : ""} … `);
+      // eine Zeile je Clip (Ausgaben beider Kameras würden sich sonst mischen)
+      const kopf = `    ${name} ${tag.slice(5)} [${i + 1}/${clips.length}] ${c.start_time.slice(11)}${rumpf ? " (neu, war unvollständig)" : ""} …`;
       try {
         // bis zu 3 Versuche; ein Versuch gilt als vollständig, wenn er mind. 60 % der erwarteten Bilder liefert
         let best = null, letzterFehler = null;
@@ -271,15 +278,15 @@ for (const st of stationen) {
           await warte(3);
         }
         if (!best) throw letzterFehler;
-        const info = baueMp4(best.r.roh, st.getSerial(), st.rawStation.p2p_did, best.r.code, ziel);
+        const info = await baueMp4(best.r.roh, st.getSerial(), st.rawStation.p2p_did, best.r.code, ziel);
         ok++;
         const ganz = info.frames >= soll * 0.6;
         if (ganz) merke(schluessel); // unvollständige beim nächsten Lauf erneut versuchen
         fehlerserie = 0;
-        console.log(`${ganz ? "ok" : "UNVOLLSTÄNDIG"} (${info.frames}/${soll} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
+        console.log(`${kopf} ${ganz ? "ok" : "UNVOLLSTÄNDIG"} (${info.frames}/${soll} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
       } catch (e) {
         fehler++;
-        console.log(`FEHLER: ${e.message}`);
+        console.log(`${kopf} FEHLER: ${e.message}`);
         if (!(await eufy.isStationConnected(st.getSerial()))) { await verbindeStation(eufy, st); haken(st); }
         if (++fehlerserie >= 3 && neustarts < 3) {
           neustarts++; fehlerserie = 0;
@@ -289,6 +296,7 @@ for (const st of stationen) {
     }
   }
 }
+await Promise.all(stationen.map((st) => ladeStation(st).catch((e) => { fehler++; console.log(`${st.getName()}: abgebrochen – ${e.message}`); })));
 console.log(`\nFertig: ${ok} geladen, ${vorhanden} schon vorhanden, ${fehler} Fehler.`);
 eufy.close();
 process.exit(0);

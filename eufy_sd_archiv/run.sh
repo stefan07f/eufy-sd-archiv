@@ -44,7 +44,10 @@ lade() { # Argumente: Zeitraum-Parameter für videos.mjs
   if [ ${#KAMERAS[@]} -eq 0 ]; then
     node /app/videos.mjs "$@" --ziel "$ZIEL" < /dev/null
   else
-    for K in "${KAMERAS[@]}"; do node /app/videos.mjs "$@" --kamera "$K" --ziel "$ZIEL" < /dev/null; done
+    # alle gewählten Kameras in einem Lauf – videos.mjs lädt sie parallel
+    local K_ARGS=()
+    for K in "${KAMERAS[@]}"; do K_ARGS+=(--kamera "$K"); done
+    node /app/videos.mjs "$@" "${K_ARGS[@]}" --ziel "$ZIEL" < /dev/null
   fi
 }
 
