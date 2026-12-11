@@ -1,0 +1,47 @@
+name: Eufy SD-Archiv
+version: "0.2.0"
+slug: eufy_sd_archiv
+description: Lädt Clips von der SD-Karte eigenständiger Eufy-Kameras (z. B. Floodlight E340/T8425) per P2P, entschlüsselt sie und speichert sie als MP4 mit Ton – lokal, in Nextcloud oder Google Drive.
+url: https://github.com/stefan07f/eufy-sd-archiv
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+map:
+  - media:rw
+  - share:rw
+options:
+  email: ""
+  password: ""
+  land: DE
+  kameras: []
+  tage_rueckwirkend: 2
+  intervall_minuten: 60
+  ziel: /media/eufy
+  speicher: lokal
+  lokal_behalten: true
+  nextcloud_url: ""
+  nextcloud_benutzer: ""
+  nextcloud_app_passwort: ""
+  nextcloud_ordner: Eufy
+  gdrive_token: ""
+  gdrive_ordner: Eufy
+schema:
+  email: email
+  password: password
+  land: str
+  kameras:
+    - str
+  tage_rueckwirkend: int(1,120)
+  intervall_minuten: int(5,1440)
+  ziel: str
+  speicher: list(lokal|nextcloud|gdrive)
+  lokal_behalten: bool
+  nextcloud_url: str?
+  nextcloud_benutzer: str?
+  nextcloud_app_passwort: password?
+  nextcloud_ordner: str?
+  gdrive_token: password?
+  gdrive_ordner: str?
