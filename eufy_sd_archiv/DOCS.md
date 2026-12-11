@@ -10,7 +10,8 @@ Die Clips sind im Home-Assistant-Medienbrowser unter „Lokale Medien → eufy�
 - **email / password**: Eufy-Konto. Empfohlen: ein zweites Konto, dem die Kameras als Gast freigegeben sind.
 - **land**: Region des Kontos (z. B. `DE`).
 - **kameras**: Namen der Kameras wie in der Eufy-App; leer = alle.
-- **start_datum**: optional, `JJJJ-MM-TT`. Beim ersten Start wird einmalig alles ab diesem Tag nachgeholt (alles, was noch auf der SD-Karte liegt). Danach läuft nur noch der regelmäßige Abgleich.
+- **start_datum**: optional, `JJJJ-MM-TT`. Beim ersten Start wird einmalig alles ab diesem Tag nachgeholt (alles, was noch auf der SD-Karte liegt). Danach läuft nur noch der regelmäßige Abgleich. Während des Nachholens werden fertige Clips alle 5 Minuten hochgeladen.
+- **vorrang_von / vorrang_bis**: optional, `JJJJ-MM-TT`. Dieser Zeitraum wird beim Nachholen zuerst geholt (z. B. die wichtigen Wochen), danach der Rest ab `start_datum`. `vorrang_bis` leer = bis heute.
 - **tage_rueckwirkend**: wie viele Tage bei jedem Durchlauf geprüft werden. Schon geladene Clips werden übersprungen.
 - **intervall_minuten**: Abstand zwischen zwei regelmäßigen Durchläufen (Absicherung).
 - **bei_ereignis**: `true` = ein Wächter bleibt mit Eufy verbunden und lädt nach jeder Bewegungs-/Personen-/Klingelmeldung (90 s später) die neuen Clips des Tages.

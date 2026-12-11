@@ -9,6 +9,8 @@ export EUFY_COUNTRY="$(opt .land)"
 export EUFY_SESSION_DIR=/data/eufy-sitzung
 export EUFY_INDEX=/data/geladen.txt
 START="$(opt .start_datum)"
+VORRANG_VON="$(opt .vorrang_von)"
+VORRANG_BIS="$(opt .vorrang_bis)"
 TAGE="$(opt .tage_rueckwirkend)"
 INTERVALL="$(opt .intervall_minuten)"
 EREIGNIS="$(jq -r '.bei_ereignis' "$OPT")"
@@ -58,7 +60,19 @@ hochladen() {
 # --- Einmaliges Nachholen ab start_datum (danach gemerkt in /data)
 if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}" ]; then
   echo "[$(date '+%F %T')] Hole alles ab ${START} nach (einmalig, kann Stunden dauern)"
+  # fertige Clips laufend hochladen, nicht erst am Ende (*.part wird ausgelassen)
+  UPLOADER=""
+  if [ -n "$REMOTE" ]; then
+    ( while true; do sleep 300; hochladen; done ) &
+    UPLOADER=$!
+  fi
+  # optional zuerst einen Vorrang-Zeitraum holen; schon geladene Clips überspringt der zweite Lauf
+  if [ -n "$VORRANG_VON" ]; then
+    echo "[$(date '+%F %T')] Zuerst Vorrang-Zeitraum ${VORRANG_VON} bis ${VORRANG_BIS:-heute}"
+    lade --von "$VORRANG_VON" --bis "${VORRANG_BIS:-$(date +%F)}"
+  fi
   lade --von "$START" --bis "$(date +%F)" && touch "/data/nachgeholt_${START}"
+  [ -n "$UPLOADER" ] && kill "$UPLOADER" 2>/dev/null
   hochladen
 fi
 

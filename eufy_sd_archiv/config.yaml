@@ -1,5 +1,5 @@
 name: Eufy SD-Archiv
-version: "0.5.0"
+version: "0.5.1"
 slug: eufy_sd_archiv
 description: Lädt Clips von der SD-Karte eigenständiger Eufy-Kameras (z. B. Floodlight E340/T8425) per P2P, entschlüsselt sie und speichert sie als MP4 mit Ton – lokal, in Nextcloud oder Google Drive.
 url: https://github.com/stefan07f/eufy-sd-archiv
@@ -18,6 +18,8 @@ options:
   land: DE
   kameras: []
   start_datum: ""
+  vorrang_von: ""
+  vorrang_bis: ""
   tage_rueckwirkend: 2
   intervall_minuten: 60
   bei_ereignis: true
@@ -37,6 +39,8 @@ schema:
   kameras:
     - str
   start_datum: match(^(\d{4}-\d{2}-\d{2})?$)?
+  vorrang_von: match(^(\d{4}-\d{2}-\d{2})?$)?
+  vorrang_bis: match(^(\d{4}-\d{2}-\d{2})?$)?
   tage_rueckwirkend: int(1,120)
   intervall_minuten: int(5,1440)
   bei_ereignis: bool
