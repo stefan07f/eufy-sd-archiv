@@ -17,7 +17,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createDecipheriv } from "node:crypto";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { anmelden, verbindeStation, HIER } from "./zugang.mjs";
 
@@ -242,6 +242,24 @@ const INDEX = process.env.EUFY_INDEX || "";
 const geladen = new Set(INDEX && existsSync(INDEX) ? readFileSync(INDEX, "utf8").split("\n").filter(Boolean) : []);
 const merke = (k) => { if (INDEX) { appendFileSync(INDEX, k + "\n"); geladen.add(k); } };
 
+function schreibeAtomar(datei, obj) {
+  mkdirSync(dirname(datei), { recursive: true });
+  writeFileSync(datei + ".tmp", JSON.stringify(obj, null, 1));
+  renameSync(datei + ".tmp", datei);
+}
+// Runden je Tag: fehlgeschlagene Clips werden direkt im Anschluss erneut versucht
+const RUNDEN = 3;
+
+// --- Status je Tag: <ziel>/<datum>/_status.json, je Kamera. Ein Tag ist fertig, wenn ok == erwartet und
+// die Listen unvollstaendig/fehlt leer sind; fertig heißt: in_arbeit false und ok + aufgegeben = erwartet.
+function schreibeStatus(tag, name, st) {
+  const datei = join(ZIEL, tag, "_status.json");
+  let alle = {};
+  try { alle = JSON.parse(readFileSync(datei, "utf8")); } catch {}
+  alle[name] = { ...st, stand: new Date().toISOString().slice(0, 19) };
+  schreibeAtomar(datei, alle); // synchron, daher kein Durcheinander zwischen den parallel laufenden Kameras
+}
+
 // --- Hauptteil
 const kompakt = (d) => d.replaceAll("-", "");
 const stationen = (await eufy.getStations()).filter((s) => !KAMERAS.length || KAMERAS.includes(s.getName()));
@@ -259,16 +277,20 @@ async function ladeStation(st) {
     const clips = await clipsEinesTages(st, kompakt(tag));
     if (!clips.length) continue;
     console.log(`  ${name} ${tag}: ${clips.length} Clips`);
-    for (const [i, c] of clips.entries()) {
+    const status = { erwartet: clips.length, ok: 0, unvollstaendig: [], fehlt: [], aufgegeben: [], in_arbeit: true };
+    schreibeStatus(tag, name, status);
+    // Ein Clip: null = vollständig (oder schon da), sonst { art: "fehlt" | "unvollstaendig", text, grund }
+    async function ladeEinen(c, i) {
       const ziel = join(ZIEL, c.start_time.slice(0, 10), `${st.getName()}_${c.start_time.slice(11).replaceAll(":", "")}.mp4`);
       const schluessel = `${st.getSerial()}:${c.record_id}`;
       const soll = sollBilder(c);
+      const zeit = c.start_time.slice(11);
       // vorhandene Datei mit weniger als VOLL der erwarteten Bilder wird neu geladen
       const alt = existsSync(ziel) && soll >= 45 ? await bilderInDatei(ziel) : 0;
       const rumpf = alt > 0 && alt < soll * VOLL;
-      if (!rumpf && (existsSync(ziel) || geladen.has(schluessel))) { vorhanden++; continue; }
+      if (!rumpf && (existsSync(ziel) || geladen.has(schluessel))) { vorhanden++; status.ok++; return null; }
       // eine Zeile je Clip (Ausgaben beider Kameras würden sich sonst mischen)
-      const kopf = `    ${name} ${tag.slice(5)} [${i + 1}/${clips.length}] ${c.start_time.slice(11)}${rumpf ? " (neu, war unvollständig)" : ""} …`;
+      const kopf = `    ${name} ${tag.slice(5)} [${i + 1}/${clips.length}] ${zeit}${rumpf ? " (neu, war unvollständig)" : ""} …`;
       try {
         // bis zu 3 Versuche; ein Versuch gilt als vollständig, wenn er mind. VOLL der erwarteten Bilder liefert
         let best = null, letzterFehler = null;
@@ -285,25 +307,50 @@ async function ladeStation(st) {
         fehlerserie = 0;
         // eine bessere vorhandene Datei nie durch eine schlechtere ersetzen
         if (alt >= best.n) {
-          vorhanden++; unvollstaendig++;
-          console.log(`${kopf} nicht besser als vorhanden (${best.n}/${soll}, Datei ${alt}) – bleibt, neuer Versuch später`);
-          continue;
+          console.log(`${kopf} nicht besser als vorhanden (${best.n}/${soll}, Datei ${Math.round(alt)})`);
+          return { art: "unvollstaendig", text: `${zeit} ${Math.round(alt)}/${soll}`, grund: "Kamera liefert nicht mehr Bilder" };
         }
         const info = await baueMp4(best.r.roh, st.getSerial(), st.rawStation.p2p_did, best.r.code, ziel);
         ok++;
         const ganz = info.frames >= soll * VOLL;
-        if (ganz) merke(schluessel); else unvollstaendig++; // unvollständige beim nächsten Lauf erneut versuchen
         console.log(`${kopf} ${ganz ? "ok" : "UNVOLLSTÄNDIG"} (${info.frames}/${soll} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
+        if (ganz) { merke(schluessel); status.ok++; return null; }
+        return { art: "unvollstaendig", text: `${zeit} ${info.frames}/${soll}`, grund: "Kamera liefert nicht mehr Bilder" };
       } catch (e) {
-        fehler++;
         console.log(`${kopf} FEHLER: ${e.message}`);
         if (!(await eufy.isStationConnected(st.getSerial()))) { await verbindeStation(eufy, st); haken(st); }
         if (++fehlerserie >= 3 && neustarts < 3) {
           neustarts++; fehlerserie = 0;
           if (await kameraNeustart(st)) haken(st);
         }
+        return { art: "fehlt", text: zeit, grund: e.message };
       }
     }
+    // Runde 1: alle Clips; Runden 2 und 3: nur die fehlgeschlagenen/unvollständigen, gleich im Anschluss
+    let liste = clips.map((c, i) => ({ c, i }));
+    for (let runde = 1; runde <= RUNDEN && liste.length; runde++) {
+      if (runde > 1) {
+        console.log(`  ${name} ${tag}: ${liste.length} Clip(s) erneut (Runde ${runde}/${RUNDEN})`);
+        status.fehlt = []; status.unvollstaendig = [];
+        await warte(10);
+      }
+      const nochOffen = [];
+      for (const { c, i } of liste) {
+        const r = await ladeEinen(c, i);
+        if (r) { nochOffen.push({ c, i, ...r }); status[r.art].push(r.text); }
+        schreibeStatus(tag, name, status);
+      }
+      liste = nochOffen;
+    }
+    // was nach allen Runden offen ist, wird für diesen Lauf aufgegeben (der Tag gilt damit als abgeschlossen);
+    // spätere Läufe versuchen es trotzdem weiter und tragen es bei Erfolg als ok ein
+    for (const r of liste) {
+      if (r.art === "fehlt") fehler++; else unvollstaendig++;
+      status.aufgegeben.push(`${r.text} (${r.grund})`);
+    }
+    status.fehlt = []; status.unvollstaendig = [];
+    status.in_arbeit = false;
+    schreibeStatus(tag, name, status);
   }
 }
 await Promise.all(stationen.map((st) => ladeStation(st).catch((e) => { fehler++; console.log(`${st.getName()}: abgebrochen – ${e.message}`); })));
