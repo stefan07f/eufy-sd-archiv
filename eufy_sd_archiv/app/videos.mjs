@@ -12,7 +12,7 @@
 //  - Entschlüsseln: nur die ersten 128 Byte jedes Keyframes, AES-128-ECB,
 //    Schlüssel = erste 16 Byte von getImageKey(seriennummer, p2p_did, code).
 
-import { writeFileSync, mkdirSync, existsSync, renameSync, rmSync, readFileSync, appendFileSync } from "node:fs";
+import { writeFileSync, mkdirSync, existsSync, renameSync, rmSync, readFileSync, appendFileSync, copyFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv } from "node:crypto";
 import { createRequire } from "node:module";
@@ -142,7 +142,12 @@ function baueMp4(roh, sn, did, code, ziel) {
   ff.push("-movflags", "+faststart", mp4);
   execFileSync("ffmpeg", ff);
   mkdirSync(join(ziel, ".."), { recursive: true });
-  renameSync(mp4, ziel);
+  // erst als .part schreiben, dann umbenennen (rename über Laufwerksgrenzen geht nicht → kopieren)
+  const teil = ziel + ".part";
+  try { renameSync(mp4, ziel); } catch (e) {
+    if (e.code !== "EXDEV") throw e;
+    copyFileSync(mp4, teil); renameSync(teil, ziel); rmSync(mp4, { force: true });
+  }
   rmSync(vDatei, { force: true }); rmSync(aDatei, { force: true });
   return { frames: video.length, fps, audio: audio.length };
 }
