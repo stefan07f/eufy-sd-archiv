@@ -242,7 +242,7 @@ const merke = (k) => { if (INDEX) { appendFileSync(INDEX, k + "\n"); geladen.add
 // --- Hauptteil
 const kompakt = (d) => d.replaceAll("-", "");
 const stationen = (await eufy.getStations()).filter((s) => !KAMERAS.length || KAMERAS.includes(s.getName()));
-let ok = 0, vorhanden = 0, fehler = 0;
+let ok = 0, vorhanden = 0, fehler = 0, unvollstaendig = 0;
 // Jede Kamera ist eine eigene Station mit eigener P2P-Verbindung → alle gleichzeitig abarbeiten
 async function ladeStation(st) {
   const name = st.getName();
@@ -281,7 +281,7 @@ async function ladeStation(st) {
         const info = await baueMp4(best.r.roh, st.getSerial(), st.rawStation.p2p_did, best.r.code, ziel);
         ok++;
         const ganz = info.frames >= soll * 0.6;
-        if (ganz) merke(schluessel); // unvollständige beim nächsten Lauf erneut versuchen
+        if (ganz) merke(schluessel); else unvollstaendig++; // unvollständige beim nächsten Lauf erneut versuchen
         fehlerserie = 0;
         console.log(`${kopf} ${ganz ? "ok" : "UNVOLLSTÄNDIG"} (${info.frames}/${soll} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
       } catch (e) {
@@ -297,6 +297,7 @@ async function ladeStation(st) {
   }
 }
 await Promise.all(stationen.map((st) => ladeStation(st).catch((e) => { fehler++; console.log(`${st.getName()}: abgebrochen – ${e.message}`); })));
-console.log(`\nFertig: ${ok} geladen, ${vorhanden} schon vorhanden, ${fehler} Fehler.`);
+console.log(`\nFertig: ${ok} geladen, ${vorhanden} schon vorhanden, ${unvollstaendig} unvollständig, ${fehler} Fehler.`);
 eufy.close();
-process.exit(0);
+// Exit 2 = es ist noch etwas offen (run.sh wiederholt das Nachholen dann später)
+process.exit(fehler || unvollstaendig ? 2 : 0);

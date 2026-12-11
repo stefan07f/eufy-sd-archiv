@@ -45,6 +45,7 @@ Only one P2P session per camera works reliably. Don't run the command-line tool 
 - **Decryption**: only the first 128 bytes of each keyframe, AES-128-ECB. The key is derived from the serial number, the P2P ID and the code, the same way as for the snapshots.
 - **Completeness**: the number of frames received is compared with `frame_num` from the camera's database; incomplete clips are fetched again (up to 3 attempts, and again on later runs).
 - **Several cameras**: each standalone camera has its own P2P connection, so all cameras are downloaded at the same time.
+- **Retries for old clips**: the backfill only counts as done when no clip failed or came back incomplete. Until then it is repeated every 6 hours, skipping everything already downloaded.
 - **Stuck camera**: a transfer that ends without the finish message is cancelled explicitly (command 1051). If the camera accepts downloads but sends nothing for 3 clips in a row, the add-on reboots it (at most 3 times per run), waits 2 minutes and carries on.
 
 The full protocol description is in the [README](https://github.com/stefan07f/eufy-sd-archiv#how-the-download-and-decryption-work).

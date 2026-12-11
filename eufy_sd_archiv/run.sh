@@ -74,7 +74,9 @@ if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}" ]; then
     echo "[$(date '+%F %T')] Zuerst Vorrang-Zeitraum ${VORRANG_VON} bis ${VORRANG_BIS:-heute}"
     lade --von "$VORRANG_VON" --bis "${VORRANG_BIS:-$(date +%F)}"
   fi
-  lade --von "$START" --bis "$(date +%F)" && touch "/data/nachgeholt_${START}"
+  if lade --von "$START" --bis "$(date +%F)"; then touch "/data/nachgeholt_${START}"
+  else echo "[$(date '+%F %T')] Nachholen: noch fehlgeschlagene oder unvollständige Clips – neuer Versuch alle 6 Stunden"; fi
+  date +%s > /data/nachholen_letzter_versuch
   [ -n "$UPLOADER" ] && kill "$UPLOADER" 2>/dev/null
   hochladen
 fi
@@ -85,6 +87,14 @@ if [ "$EREIGNIS" = "true" ]; then
 fi
 
 while true; do
+  # Nachholen wiederholen, solange alte Clips fehlen oder unvollständig sind (höchstens alle 6 Stunden)
+  if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}" ] \
+     && [ $(( $(date +%s) - $(cat /data/nachholen_letzter_versuch 2>/dev/null || echo 0) )) -ge 21600 ]; then
+    echo "[$(date '+%F %T')] Nachholen ab ${START}: erneuter Versuch für offene Clips"
+    lade --von "$START" --bis "$(date +%F)" && touch "/data/nachgeholt_${START}"
+    date +%s > /data/nachholen_letzter_versuch
+    hochladen
+  fi
   echo "[$(date '+%F %T')] Abgleich der letzten ${TAGE} Tage"
   rm -f "$EUFY_TRIGGER"
   lade --tage "$TAGE"
