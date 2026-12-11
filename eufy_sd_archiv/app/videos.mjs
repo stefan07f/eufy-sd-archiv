@@ -220,7 +220,7 @@ for (const st of stationen) {
       const schluessel = `${st.getSerial()}:${c.record_id}`;
       const soll = sollBilder(c);
       // vorhandene Datei, die viel zu klein ist (abgebrochener Download einer älteren Version), wird neu geladen
-      const rumpf = existsSync(ziel) && soll >= 45 && statSync(ziel).size < 150000;
+      const rumpf = existsSync(ziel) && soll >= 45 && statSync(ziel).size < soll * 6000; // voll: ca. 17 KB je Bild
       if (!rumpf && (existsSync(ziel) || geladen.has(schluessel))) { vorhanden++; continue; }
       process.stdout.write(`    [${i + 1}/${clips.length}] ${c.start_time.slice(11)}${rumpf ? " (neu, war unvollständig)" : ""} … `);
       try {
