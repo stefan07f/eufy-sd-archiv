@@ -49,9 +49,9 @@ lade() { # Argumente: Zeitraum-Parameter für videos.mjs
 hochladen() {
   [ -z "$REMOTE" ] && return
   if [ "$BEHALTEN" = "true" ]; then
-    rclone copy "$ZIEL" "$REMOTE" --ignore-existing && echo "Upload nach ${REMOTE} ok"
+    rclone copy "$ZIEL" "$REMOTE" --exclude "*.part" && echo "Upload nach ${REMOTE} ok"
   else
-    rclone move "$ZIEL" "$REMOTE" --ignore-existing --delete-empty-src-dirs && echo "Verschoben nach ${REMOTE}"
+    rclone move "$ZIEL" "$REMOTE" --exclude "*.part" --delete-empty-src-dirs && echo "Verschoben nach ${REMOTE}"
   fi
 }
 

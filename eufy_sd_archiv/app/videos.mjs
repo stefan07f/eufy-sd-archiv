@@ -88,6 +88,11 @@ function haken(st) {
     if (ms && m.type === 3) { ms.teile.push(Buffer.from(m.data)); ms.letzte = Date.now(); }
     return origParse(m);
   };
+  // Die Bibliothek erkennt die Download-Daten auf Kanal 100+n nicht, hält den Download nach 5 s für eingeschlafen
+  // und schickt CMD_DOWNLOAD_CANCEL (1051) – dadurch kamen nur ~10 s je Clip an. Während eines Mitschnitts unterdrücken.
+  const origEnd = sess.endStream.bind(sess);
+  sess.endStream = (dt, stop) => { if (dt === 3 && mitschnitt.has(sn)) return; return origEnd(dt, stop); };
+  sess.__sdArchivEnde = () => origEnd(3, false);
   const origData = sess.handleData.bind(sess);
   sess.handleData = (m) => {
     const ms = mitschnitt.get(sn);
@@ -114,8 +119,18 @@ function zerlege(buf) {
 
 // erwartete Bildzahl aus der Clip-Länge (ca. 15 fps); 0 wenn unbekannt
 function sollBilder(c) {
+  if (Number(c.frame_num) > 0) return Number(c.frame_num);
   const a = Date.parse(c.start_time.replace(" ", "T")), e = Date.parse(String(c.end_time || "").replace(" ", "T"));
   return a && e && e > a ? Math.round(((e - a) / 1000) * 15) : 0;
+}
+
+// Bildzahl einer vorhandenen MP4 (aus dem Header, schnell); bei Fehler über die Dateigröße schätzen (~17 KB/Bild)
+function bilderInDatei(datei) {
+  try {
+    const n = Number(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", datei]).toString().trim());
+    if (n > 0) return n;
+  } catch {}
+  return statSync(datei).size / 17000;
 }
 
 // Videobilder ab dem ersten Schlüsselbild zählen (ohne zu entschlüsseln)
@@ -182,7 +197,7 @@ async function ladeClip(st, dev, clip) {
   st.p2pSession.sendCommandWithString({ commandType: 1024, strValue: clip.storage_path, strValueSub: st.rawStation.member.admin_user_id, channel: dev.getChannel() },
     { command: { name: "deviceStartDownload", value: { path: clip.storage_path } } });
   const t0 = Date.now();
-  // fertig: 1304 empfangen, oder 10 s keine neuen Daten nachdem welche kamen; max. 180 s
+  // fertig: 1304 (Download fertig) empfangen, oder 10 s keine neuen Daten nachdem welche kamen; max. 180 s
   while (true) {
     await warte(0.5);
     if (ms.fertig) { await warte(1); break; }
@@ -191,6 +206,7 @@ async function ladeClip(st, dev, clip) {
     if (Date.now() - t0 > 180000) break;
   }
   mitschnitt.delete(sn);
+  try { st.p2pSession.__sdArchivEnde?.(); } catch {}
   if (!ms.code) throw new Error("kein Schlüssel-Code (Clip noch in Arbeit oder Pfad fehlt?)");
   if (!ms.teile.length) throw new Error("keine Daten");
   return { roh: Buffer.concat(ms.teile), code: ms.code };
@@ -220,7 +236,7 @@ for (const st of stationen) {
       const schluessel = `${st.getSerial()}:${c.record_id}`;
       const soll = sollBilder(c);
       // vorhandene Datei, die viel zu klein ist (abgebrochener Download einer älteren Version), wird neu geladen
-      const rumpf = existsSync(ziel) && soll >= 45 && statSync(ziel).size < soll * 6000; // voll: ca. 17 KB je Bild
+      const rumpf = existsSync(ziel) && soll >= 45 && bilderInDatei(ziel) < soll * 0.9; // abgeschnittene Clips älterer Versionen
       if (!rumpf && (existsSync(ziel) || geladen.has(schluessel))) { vorhanden++; continue; }
       process.stdout.write(`    [${i + 1}/${clips.length}] ${c.start_time.slice(11)}${rumpf ? " (neu, war unvollständig)" : ""} … `);
       try {
