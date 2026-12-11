@@ -2,6 +2,8 @@
 
 Downloads event clips from the **SD card of standalone Eufy cameras** (no HomeBase, no cloud subscription) over P2P, decrypts them and saves them as MP4 with audio — locally, to Nextcloud or to Google Drive. Tested with the Floodlight Cam E340 (T8425).
 
+**Typical questions this answers:** How do I download all videos from the SD card of my Eufy camera? How do I export or back up Eufy clips to my PC without HomeBase? How do I open or play `.zxvideo` files? Why can't I read the Eufy SD card on a computer (ext4, encrypted)? How do I decrypt Eufy recordings?
+
 The Eufy app can play these clips, but there is no official way to export them in bulk, and the files on the card are encrypted. This project reproduces what the app does: it lists the recordings, requests each clip from the camera and decrypts it on the fly. See [How the download and decryption work](#how-the-download-and-decryption-work) below.
 
 ## Home Assistant add-on
@@ -119,6 +121,16 @@ Compare the number of video frames with `frame_num` from the record; if fewer th
 ### Snapshots
 
 `thumb_path` can be fetched with the library's `station.downloadImage()`. Snapshots carry a header `eufysecurity:<SN>:<code>:` and are decrypted by the library itself.
+
+## Compatibility
+
+| Camera | Status |
+|---|---|
+| Floodlight Cam E340 (T8425) | tested |
+| other standalone Eufy cameras with SD card (e.g. SoloCam, Indoor Cam, Floodlight, Video Doorbell without HomeBase) | untested – likely similar, feedback welcome |
+| cameras behind a HomeBase | untested – the station is the HomeBase, channel and paths differ |
+
+If you try another model, please open an issue with the model number and the add-on log.
 
 ## Notes
 
