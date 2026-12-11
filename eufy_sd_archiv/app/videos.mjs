@@ -207,9 +207,27 @@ async function ladeClip(st, dev, clip) {
   }
   mitschnitt.delete(sn);
   try { st.p2pSession.__sdArchivEnde?.(); } catch {}
+  // ohne 1304 hält die Kamera den Download evtl. noch für offen und nimmt keinen neuen an → ausdrücklich abbrechen
+  if (!ms.fertig) {
+    try {
+      st.p2pSession.sendCommandWithInt({ commandType: 1051, value: dev.getChannel(), strValueSub: st.rawStation.member.admin_user_id, channel: dev.getChannel() },
+        { command: { name: "deviceCancelDownload" } });
+    } catch {}
+    await warte(2);
+  }
   if (!ms.code) throw new Error("kein Schlüssel-Code (Clip noch in Arbeit oder Pfad fehlt?)");
   if (!ms.teile.length) throw new Error("keine Daten");
   return { roh: Buffer.concat(ms.teile), code: ms.code };
+}
+
+// Kamera neu starten, wenn sie Downloads annimmt, aber nichts mehr schickt (hängt nach Stunden Dauerbetrieb)
+async function kameraNeustart(st) {
+  console.log(`    ${st.getName()} liefert keine Daten mehr – starte die Kamera neu und warte 2 min …`);
+  try { st.rebootHUB(); } catch (e) { console.log(`    Neustart nicht möglich: ${e.message}`); return false; }
+  await warte(120);
+  for (let i = 0; i < 12 && !(await eufy.isStationConnected(st.getSerial())); i++) await warte(10);
+  try { await verbindeStation(eufy, st); } catch (e) { console.log(`    Verbindung nach Neustart: ${e.message}`); }
+  return true;
 }
 
 // --- Index schon geladener Clips (damit verschobene/hochgeladene Clips nicht erneut geladen werden)
@@ -226,6 +244,7 @@ for (const st of stationen) {
   await verbindeStation(eufy, st);
   haken(st);
   const dev = await eufy.getDevice(st.getSerial());
+  let fehlerserie = 0, neustarts = 0; // Fehler hintereinander; Neustarts je Lauf begrenzt (kaputte Karte ≠ hängende Kamera)
   for (let d = new Date(`${VON}T12:00:00`); d <= new Date(`${BIS}T12:00:00`); d.setDate(d.getDate() + 1)) {
     const tag = d.toISOString().slice(0, 10);
     const clips = await clipsEinesTages(st, kompakt(tag));
@@ -256,11 +275,16 @@ for (const st of stationen) {
         ok++;
         const ganz = info.frames >= soll * 0.6;
         if (ganz) merke(schluessel); // unvollständige beim nächsten Lauf erneut versuchen
+        fehlerserie = 0;
         console.log(`${ganz ? "ok" : "UNVOLLSTÄNDIG"} (${info.frames}/${soll} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
       } catch (e) {
         fehler++;
         console.log(`FEHLER: ${e.message}`);
         if (!(await eufy.isStationConnected(st.getSerial()))) { await verbindeStation(eufy, st); haken(st); }
+        if (++fehlerserie >= 3 && neustarts < 3) {
+          neustarts++; fehlerserie = 0;
+          if (await kameraNeustart(st)) haken(st);
+        }
       }
     }
   }
