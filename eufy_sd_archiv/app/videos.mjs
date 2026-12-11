@@ -121,6 +121,9 @@ function zerlege(buf) {
   return pakete;
 }
 
+// Anteil der erwarteten Bilder, ab dem ein Clip als vollständig gilt (frame_num zählt teils ein paar Bilder mehr/weniger)
+const VOLL = 0.98;
+
 // erwartete Bildzahl aus der Clip-Länge (ca. 15 fps); 0 wenn unbekannt
 function sollBilder(c) {
   if (Number(c.frame_num) > 0) return Number(c.frame_num);
@@ -260,29 +263,36 @@ async function ladeStation(st) {
       const ziel = join(ZIEL, c.start_time.slice(0, 10), `${st.getName()}_${c.start_time.slice(11).replaceAll(":", "")}.mp4`);
       const schluessel = `${st.getSerial()}:${c.record_id}`;
       const soll = sollBilder(c);
-      // vorhandene Datei, die viel zu klein ist (abgebrochener Download einer älteren Version), wird neu geladen
-      const rumpf = existsSync(ziel) && soll >= 45 && (await bilderInDatei(ziel)) < soll * 0.9; // abgeschnittene Clips älterer Versionen
+      // vorhandene Datei mit weniger als VOLL der erwarteten Bilder wird neu geladen
+      const alt = existsSync(ziel) && soll >= 45 ? await bilderInDatei(ziel) : 0;
+      const rumpf = alt > 0 && alt < soll * VOLL;
       if (!rumpf && (existsSync(ziel) || geladen.has(schluessel))) { vorhanden++; continue; }
       // eine Zeile je Clip (Ausgaben beider Kameras würden sich sonst mischen)
       const kopf = `    ${name} ${tag.slice(5)} [${i + 1}/${clips.length}] ${c.start_time.slice(11)}${rumpf ? " (neu, war unvollständig)" : ""} …`;
       try {
-        // bis zu 3 Versuche; ein Versuch gilt als vollständig, wenn er mind. 60 % der erwarteten Bilder liefert
+        // bis zu 3 Versuche; ein Versuch gilt als vollständig, wenn er mind. VOLL der erwarteten Bilder liefert
         let best = null, letzterFehler = null;
         for (let v = 1; v <= 3; v++) {
           try {
             const r = await ladeClip(st, dev, c);
             const n = zaehleBilder(r.roh);
             if (!best || n > best.n) best = { r, n };
-            if (n >= soll * 0.6) break;
+            if (n >= soll * VOLL) break;
           } catch (e) { letzterFehler = e; }
           await warte(3);
         }
         if (!best) throw letzterFehler;
+        fehlerserie = 0;
+        // eine bessere vorhandene Datei nie durch eine schlechtere ersetzen
+        if (alt >= best.n) {
+          vorhanden++; unvollstaendig++;
+          console.log(`${kopf} nicht besser als vorhanden (${best.n}/${soll}, Datei ${alt}) – bleibt, neuer Versuch später`);
+          continue;
+        }
         const info = await baueMp4(best.r.roh, st.getSerial(), st.rawStation.p2p_did, best.r.code, ziel);
         ok++;
-        const ganz = info.frames >= soll * 0.6;
+        const ganz = info.frames >= soll * VOLL;
         if (ganz) merke(schluessel); else unvollstaendig++; // unvollständige beim nächsten Lauf erneut versuchen
-        fehlerserie = 0;
         console.log(`${kopf} ${ganz ? "ok" : "UNVOLLSTÄNDIG"} (${info.frames}/${soll} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
       } catch (e) {
         fehler++;
