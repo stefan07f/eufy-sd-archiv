@@ -262,6 +262,7 @@ function schreibeStatus(tag, name, st) {
 
 // --- Hauptteil
 const kompakt = (d) => d.replaceAll("-", "");
+const datumDE = (d) => `${d.slice(8)}.${d.slice(5, 7)}.${d.slice(0, 4)}`; // Log in deutscher Schreibweise (TT.MM.JJJJ)
 const stationen = (await eufy.getStations()).filter((s) => !KAMERAS.length || KAMERAS.includes(s.getName()));
 let ok = 0, vorhanden = 0, fehler = 0, unvollstaendig = 0;
 // Jede Kamera ist eine eigene Station mit eigener P2P-Verbindung → alle gleichzeitig abarbeiten
@@ -276,7 +277,7 @@ async function ladeStation(st) {
     const tag = d.toISOString().slice(0, 10);
     const clips = await clipsEinesTages(st, kompakt(tag));
     if (!clips.length) continue;
-    console.log(`  ${name} ${tag}: ${clips.length} Clips`);
+    console.log(`  ${name} ${datumDE(tag)}: ${clips.length} Clips`);
     const status = { erwartet: clips.length, ok: 0, unvollstaendig: [], fehlt: [], aufgegeben: [], in_arbeit: true };
     schreibeStatus(tag, name, status);
     // Ein Clip: null = vollständig (oder schon da), sonst { art: "fehlt" | "unvollstaendig", text, grund }
@@ -290,7 +291,7 @@ async function ladeStation(st) {
       const rumpf = alt > 0 && alt < soll * VOLL;
       if (!rumpf && (existsSync(ziel) || geladen.has(schluessel))) { vorhanden++; status.ok++; return null; }
       // eine Zeile je Clip (Ausgaben beider Kameras würden sich sonst mischen)
-      const kopf = `    ${name} ${tag.slice(5)} [${i + 1}/${clips.length}] ${zeit}${rumpf ? " (neu, war unvollständig)" : ""} …`;
+      const kopf = `    ${name} ${tag.slice(8)}.${tag.slice(5, 7)}. [${i + 1}/${clips.length}] ${zeit}${rumpf ? " (neu, war unvollständig)" : ""} …`;
       try {
         // bis zu 3 Versuche; ein Versuch gilt als vollständig, wenn er mind. VOLL der erwarteten Bilder liefert
         let best = null, letzterFehler = null;
@@ -330,7 +331,7 @@ async function ladeStation(st) {
     let liste = clips.map((c, i) => ({ c, i }));
     for (let runde = 1; runde <= RUNDEN && liste.length; runde++) {
       if (runde > 1) {
-        console.log(`  ${name} ${tag}: ${liste.length} Clip(s) erneut (Runde ${runde}/${RUNDEN})`);
+        console.log(`  ${name} ${datumDE(tag)}: ${liste.length} Clip(s) erneut (Runde ${runde}/${RUNDEN})`);
         status.fehlt = []; status.unvollstaendig = [];
         await warte(10);
       }

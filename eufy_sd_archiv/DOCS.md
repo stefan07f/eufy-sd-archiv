@@ -14,6 +14,7 @@ The option names are German; this is what they mean.
 - **land**: country/region of the account (e.g. `DE`, `US`).
 - **kameras** (cameras): camera names as shown in the Eufy app; empty = all.
 - **start_datum** (start date): optional, `YYYY-MM-DD`. On the first start, everything from this day on is downloaded once (everything still on the SD card). After that only the regular sync runs. During this backfill, finished clips are uploaded every 5 minutes.
+- **end_datum** (end date): optional, `YYYY-MM-DD`. Last day of the backfill; empty = until today. Example: `start_datum` 2026-10-01 and `end_datum` 2026-11-30 fetch only October and November. The regular sync of the last days keeps running regardless.
 - **vorrang_von / vorrang_bis** (priority from / to): optional, `YYYY-MM-DD`. This range is fetched first during the backfill (e.g. the weeks that matter most), then the rest from `start_datum`. Empty `vorrang_bis` = until today.
 - **tage_rueckwirkend** (days back): how many days are checked on every run. Clips that are already downloaded are skipped.
 - **intervall_minuten** (interval in minutes): time between two regular runs (safety net).

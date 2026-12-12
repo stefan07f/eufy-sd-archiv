@@ -9,6 +9,7 @@ export EUFY_COUNTRY="$(opt .land)"
 export EUFY_SESSION_DIR=/data/eufy-sitzung
 export EUFY_INDEX=/data/geladen.txt
 START="$(opt .start_datum)"
+END_DATUM="$(opt .end_datum)" # optionales Ende des Nachholens; leer = bis heute
 VORRANG_VON="$(opt .vorrang_von)"
 VORRANG_BIS="$(opt .vorrang_bis)"
 TAGE="$(opt .tage_rueckwirkend)"
@@ -61,8 +62,8 @@ hochladen() {
 }
 
 # --- Einmaliges Nachholen ab start_datum (danach gemerkt in /data)
-if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}" ]; then
-  echo "[$(date '+%F %T')] Hole alles ab ${START} nach (einmalig, kann Stunden dauern)"
+if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}_${END_DATUM}" ]; then
+  echo "[$(date '+%F %T')] Hole ${START} bis ${END_DATUM:-heute} nach (einmalig, kann Stunden dauern)"
   # fertige Clips laufend hochladen, nicht erst am Ende (*.part wird ausgelassen)
   UPLOADER=""
   if [ -n "$REMOTE" ]; then
@@ -74,7 +75,7 @@ if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}" ]; then
     echo "[$(date '+%F %T')] Zuerst Vorrang-Zeitraum ${VORRANG_VON} bis ${VORRANG_BIS:-heute}"
     lade --von "$VORRANG_VON" --bis "${VORRANG_BIS:-$(date +%F)}"
   fi
-  if lade --von "$START" --bis "$(date +%F)"; then touch "/data/nachgeholt_${START}"
+  if lade --von "$START" --bis "${END_DATUM:-$(date +%F)}"; then touch "/data/nachgeholt_${START}_${END_DATUM}"
   else echo "[$(date '+%F %T')] Nachholen: noch fehlgeschlagene oder unvollständige Clips – neuer Versuch alle 6 Stunden"; fi
   date +%s > /data/nachholen_letzter_versuch
   [ -n "$UPLOADER" ] && kill "$UPLOADER" 2>/dev/null
@@ -88,10 +89,10 @@ fi
 
 while true; do
   # Nachholen wiederholen, solange alte Clips fehlen oder unvollständig sind (höchstens alle 6 Stunden)
-  if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}" ] \
+  if [ -n "$START" ] && [ ! -f "/data/nachgeholt_${START}_${END_DATUM}" ] \
      && [ $(( $(date +%s) - $(cat /data/nachholen_letzter_versuch 2>/dev/null || echo 0) )) -ge 21600 ]; then
     echo "[$(date '+%F %T')] Nachholen ab ${START}: erneuter Versuch für offene Clips"
-    lade --von "$START" --bis "$(date +%F)" && touch "/data/nachgeholt_${START}"
+    lade --von "$START" --bis "${END_DATUM:-$(date +%F)}" && touch "/data/nachgeholt_${START}_${END_DATUM}"
     date +%s > /data/nachholen_letzter_versuch
     hochladen
   fi
