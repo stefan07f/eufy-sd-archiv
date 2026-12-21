@@ -121,6 +121,11 @@ function zerlege(buf) {
   return pakete;
 }
 
+// encrypt_mode 3 = „Local Advanced Encryption“ der Eufy-App: Keyframes und Ton sind mit einem Schlüssel des Besitzers geschützt
+// (ECIES), der sich weder aus dem Download-Code noch aus getImageKey ableiten lässt (siehe mega-yfue/eufy-sdk#385).
+// Ein Download wäre vergeblich und würde als Fehlerserie die Kamera neu starten.
+const LOCAL_ADVANCED_ENCRYPTION = 3;
+
 // Anteil der erwarteten Bilder, ab dem ein Clip als vollständig gilt (frame_num zählt teils ein paar Bilder mehr/weniger)
 const VOLL = 0.98;
 
@@ -286,6 +291,11 @@ async function ladeStation(st) {
       const schluessel = `${st.getSerial()}:${c.record_id}`;
       const soll = sollBilder(c);
       const zeit = c.start_time.slice(11);
+      if (Number(c.encrypt_mode) === LOCAL_ADVANCED_ENCRYPTION) {
+        console.log(`    ${name} ${tag.slice(8)}.${tag.slice(5, 7)}. [${i + 1}/${clips.length}] ${zeit} übersprungen: mit „Local Advanced Encryption“ aufgenommen, nicht ladbar`);
+        status.aufgegeben.push(`${zeit} (Local Advanced Encryption)`);
+        return null;
+      }
       // vorhandene Datei mit weniger als VOLL der erwarteten Bilder wird neu geladen
       const alt = existsSync(ziel) && soll >= 45 ? await bilderInDatei(ziel) : 0;
       const rumpf = alt > 0 && alt < soll * VOLL;
