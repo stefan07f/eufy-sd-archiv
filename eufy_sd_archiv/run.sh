@@ -16,6 +16,7 @@ TAGE="$(opt .tage_rueckwirkend)"
 INTERVALL="$(opt .intervall_minuten)"
 EREIGNIS="$(jq -r '.bei_ereignis' "$OPT")"
 export EUFY_TRIGGER=/tmp/eufy-trigger
+if [ "$(jq -r '.debug // false' "$OPT")" = "true" ]; then export EUFY_DEBUG_DIR=/share/eufy-debug; fi
 ZIEL="$(opt .ziel)"
 SPEICHER="$(opt .speicher)"
 BEHALTEN="$(jq -r '.lokal_behalten' "$OPT")"
