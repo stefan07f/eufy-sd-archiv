@@ -63,12 +63,25 @@ function listeAbfrage(st, tag, startTime) {
     }, 200);
   });
 }
+// Die Kamera antwortet auf die Liste mit mIntRet -1100 (ERROR_DB_NOT_READY), solange ihre Datenbank nicht bereit ist
+// (z. B. kurz nach dem Start oder bei paralleler Nutzung); das ist keine leere Liste, sondern später erneut zu versuchen.
+const DB_NICHT_BEREIT = -1100;
+const DB_VERSUCHE = 8;
+async function listeMitWiederholung(st, tag, startTime) {
+  for (let versuch = 1; ; versuch++) {
+    const a = await listeAbfrage(st, tag, startTime);
+    if (a?.mIntRet !== DB_NICHT_BEREIT) return a;
+    if (versuch >= DB_VERSUCHE) throw new Error(`Datenbank der Kamera nicht bereit (ERROR_DB_NOT_READY nach ${DB_VERSUCHE} Versuchen)`);
+    console.log(`  ${st.getName()} ${tag}: Datenbank der Kamera nicht bereit – Versuch ${versuch}/${DB_VERSUCHE}, warte 15 s`);
+    await warte(15);
+  }
+}
 async function clipsEinesTages(st, tag) {
   const alle = new Map();
   let cursor = "0";
   for (let s = 0; s < 200; s++) {
-    let a = await listeAbfrage(st, tag, cursor);
-    if (!a) { await warte(2); a = await listeAbfrage(st, tag, cursor); }
+    let a = await listeMitWiederholung(st, tag, cursor);
+    if (!a) { await warte(2); a = await listeMitWiederholung(st, tag, cursor); }
     if (!a) break;
     const recs = Array.isArray(a.data) ? a.data.flatMap((d) => d.payload || []).filter((r) => r.storage_path) : [];
     let neu = 0;
