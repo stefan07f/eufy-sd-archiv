@@ -108,7 +108,7 @@ while true; do
       sleep 90
       # weitere Ereignisse in der Wartezeit sammeln sich in derselben Datei
       rm -f "$EUFY_TRIGGER"
-      lade --tage 1
+      lade --tage "$(( TAGE > 0 ? 1 : 0 ))"
       hochladen
     fi
     sleep 10

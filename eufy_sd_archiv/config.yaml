@@ -43,7 +43,7 @@ schema:
   end_datum: match(^(\d{4}-\d{2}-\d{2})?$)?
   vorrang_von: match(^(\d{4}-\d{2}-\d{2})?$)?
   vorrang_bis: match(^(\d{4}-\d{2}-\d{2})?$)?
-  tage_rueckwirkend: int(1,120)
+  tage_rueckwirkend: int(0,120)
   intervall_minuten: int(5,1440)
   bei_ereignis: bool
   ziel: str
