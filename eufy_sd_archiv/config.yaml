@@ -24,6 +24,7 @@ options:
   tage_rueckwirkend: 2
   intervall_minuten: 60
   bei_ereignis: true
+  debug: false
   ziel: /media/eufy
   speicher: lokal
   lokal_behalten: true
@@ -46,6 +47,7 @@ schema:
   tage_rueckwirkend: int(1,120)
   intervall_minuten: int(5,1440)
   bei_ereignis: bool
+  debug: bool?
   ziel: str
   speicher: list(lokal|nextcloud|gdrive)
   lokal_behalten: bool

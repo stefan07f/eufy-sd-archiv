@@ -19,6 +19,7 @@ The option names are German; this is what they mean.
 - **tage_rueckwirkend** (days back): how many days are checked on every run. Clips that are already downloaded are skipped.
 - **intervall_minuten** (interval in minutes): time between two regular runs (safety net).
 - **bei_ereignis** (on event): `true` = a watcher stays connected to Eufy and, 90 s after every motion, person or doorbell event, downloads the new clips of the day.
+- **debug**: when a clip yields no decodable video, the raw capture is additionally saved to `/share/eufy-debug` (newest 20 files, `<serial>_<record id>_<time>.bin`). The `DIAG …` line in the add-on log is written regardless of this option.
 - **ziel** (target): local folder (`/media/…` or `/share/…`). Clips always land here first.
 - **speicher** (storage): `lokal` (local), `nextcloud` or `gdrive`. With Nextcloud or Google Drive the clips are uploaded after every run; a clip that was re-downloaded in full replaces the older copy.
 - **lokal_behalten** (keep local copy): `true` = the local copy stays; `false` = deleted locally after upload. Downloaded clips are remembered in `/data/geladen.txt` and not downloaded again.

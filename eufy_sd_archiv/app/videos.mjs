@@ -12,7 +12,7 @@
 //  - Entschlüsseln: nur die ersten 128 Byte jedes Keyframes, AES-128-ECB,
 //    Schlüssel = erste 16 Byte von getImageKey(seriennummer, p2p_did, code).
 
-import { writeFileSync, mkdirSync, existsSync, renameSync, rmSync, readFileSync, appendFileSync, copyFileSync, statSync } from "node:fs";
+import { writeFileSync, mkdirSync, existsSync, renameSync, rmSync, readFileSync, appendFileSync, copyFileSync, statSync, readdirSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createDecipheriv } from "node:crypto";
@@ -101,7 +101,7 @@ function haken(st) {
   sess.handleData = (m) => {
     const ms = mitschnitt.get(sn);
     if (ms) {
-      if (m.commandId === 1024 && m.data?.length >= 14) { ms.code = m.data.subarray(4, 14).toString("latin1"); ms.letzte = Date.now(); }
+      if (m.commandId === 1024 && m.data?.length >= 14) { ms.code = m.data.subarray(4, 14).toString("latin1"); ms.codes.push(ms.code); ms.letzte = Date.now(); }
       if (m.commandId === 1304) ms.fertig = true;
     }
     return origData(m);
@@ -140,40 +140,91 @@ async function bilderInDatei(datei) {
   return statSync(datei).size / 17000;
 }
 
-// Videobilder ab dem ersten Schlüsselbild zählen (ohne zu entschlüsseln)
-function zaehleBilder(roh) {
-  let n = 0, start = false;
-  for (const p of zerlege(roh)) {
-    if (p.cmd !== 1300 || p.data.length <= 22) continue;
-    if (!start && (p.data.readUInt8(4) & 1) === 1) start = true;
-    if (start) n++;
+const NAL_START = Buffer.from([0, 0, 1]);
+const entschluessle128 = (body, key) => {
+  const d = createDecipheriv("aes-128-ecb", key, null); d.setAutoPadding(false);
+  return Buffer.concat([d.update(body.subarray(0, 128)), d.final()]);
+};
+const schluesselAus = (sn, did, code) => Buffer.from(getImageKey(sn, did, code), "utf-8").subarray(0, 16);
+const schluesselKandidaten = (r, sn, did) => [...new Set([r.code, ...r.codes])].map((code) => ({ name: `Code ${code}`, key: schluesselAus(sn, did, code) }));
+
+// Codec des Keyframes, wenn in dessen ersten 128 Byte ein Parametersatz steht (HEVC-VPS 32 / H.264-SPS 7);
+// Start-Code mit 3 oder 4 Byte, davor darf ein AUD/SEI stehen. Sonst null.
+function parametersatzCodec(body) {
+  const kopf = body.subarray(0, 128);
+  for (let i = kopf.indexOf(NAL_START); i >= 0 && i + 3 < kopf.length; i = kopf.indexOf(NAL_START, i + 1)) {
+    const nal = kopf[i + 3];
+    if (((nal >> 1) & 0x3f) === 32) return "hevc";
+    if ((nal & 0x1f) === 7) return "h264";
   }
-  return n;
+  return null;
 }
 
-async function baueMp4(roh, sn, did, code, ziel) {
-  const key = Buffer.from(getImageKey(sn, did, code), "utf-8").subarray(0, 16);
+// Frames eines Mitschnitts entschlüsseln; Video beginnt erst am ersten Keyframe mit Parametersätzen, sonst kann ffmpeg nicht dekodieren
+function dekodiere(roh, key) {
   const video = [], audio = [], ts = [];
-  let hevc = true;
+  let codec = null, verschluesselt = null;
   for (const p of zerlege(roh)) {
     if (p.cmd === 1300 && p.data.length > 22) {
       const body = Buffer.from(p.data.subarray(22));
-      const key1 = (p.data.readUInt8(4) & 1) === 1 && body.length >= 128;
-      if (key1) {
-        const d = createDecipheriv("aes-128-ecb", key, null); d.setAutoPadding(false);
-        Buffer.concat([d.update(body.subarray(0, 128)), d.final()]).copy(body, 0);
-      }
+      const schluesselbild = (p.data.readUInt8(4) & 1) === 1 && body.length >= 128;
+      // Manche Kameras (z. B. die Türklingel T8214 mit H.264) senden Clips im Klartext und melden dann den Code 0000000000;
+      // Entschlüsseln würde einen gültigen Keyframe zerstören. Pro Clip am ersten Keyframe entscheiden.
+      if (schluesselbild && verschluesselt === null) verschluesselt = !parametersatzCodec(body);
+      if (schluesselbild && verschluesselt) entschluessle128(body, key).copy(body, 0);
       if (video.length === 0) {
-        // erst ab einem Schlüsselbild mit Parametersätzen (HEVC-VPS 32 oder H.264-SPS 7) – sonst kann ffmpeg nicht dekodieren
-        const typH = body.readUInt8(4) >> 1 & 0x3f, typA = body.readUInt8(4) & 0x1f;
-        if (!key1 || (typH !== 32 && typA !== 7)) continue;
-        hevc = typH === 32;
+        codec = schluesselbild ? parametersatzCodec(body) : null;
+        if (!codec) continue;
       }
       video.push(body);
       ts.push(p.data.readUInt32LE(14));
     } else if (p.cmd === 1301 && p.data.length > 16) audio.push(p.data.subarray(16));
   }
-  if (!video.length) throw new Error("keine dekodierbaren Videoframes (Anfang fehlt)");
+  return { video, audio, ts, hevc: codec !== "h264" };
+}
+
+// Probiert zuerst den zuletzt gemeldeten Code, dann die übrigen 1024-Antworten dieses Downloads
+// (eine verspätete Antwort eines abgebrochenen Downloads würde sonst den richtigen Code überschreiben)
+function dekodiereClip(r, sn, did) {
+  let d = null;
+  for (const [i, k] of schluesselKandidaten(r, sn, did).entries()) {
+    d = dekodiere(r.roh, k.key);
+    if (d.video.length) {
+      if (i > 0) console.log(`    Hinweis: ${k.name} passt (Codes dieses Downloads: ${r.codes.join(", ")})`);
+      return d;
+    }
+  }
+  return d;
+}
+
+// Diagnose für Clips ohne dekodierbares Video: eine Zeile im Log, bei EUFY_DEBUG_DIR zusätzlich der Rohmitschnitt (max. DEBUG_MAX Dateien)
+const DEBUG_DIR = process.env.EUFY_DEBUG_DIR || "";
+const DEBUG_MAX = 20;
+function diagnose(r, sn, did, name, clip) {
+  const cmds = {}, schluesselbilder = [];
+  let pakete = 0, gelesen = 0;
+  for (const p of zerlege(r.roh)) {
+    pakete++; gelesen += 16 + p.data.length;
+    cmds[p.cmd] = (cmds[p.cmd] || 0) + 1;
+    if (p.cmd === 1300 && p.data.length >= 22 + 128 && (p.data.readUInt8(4) & 1) && schluesselbilder.length < 3) {
+      const body = p.data.subarray(22);
+      schluesselbilder.push({
+        groesse: body.length, kopf: p.data.subarray(0, 22).toString("hex"), roh: body.subarray(0, 16).toString("hex"),
+        entschluesselt: Object.fromEntries(schluesselKandidaten(r, sn, did).map((k) => [k.name, entschluessle128(body, k.key).subarray(0, 8).toString("hex")])),
+      });
+    }
+  }
+  const satz = Object.fromEntries(["cipher_id", "encrypt_mode", "frame_num", "start_time", "end_time"].map((k) => [k, clip[k]]));
+  console.log(`    DIAG ${name}: satz=${JSON.stringify(satz)}, ${r.roh.length} Byte, ${pakete} Pakete (${gelesen} Byte lesbar), cmds=${JSON.stringify(cmds)}, codes=${JSON.stringify(r.codes)}, keyframes=${JSON.stringify(schluesselbilder)}`);
+  if (!DEBUG_DIR) return;
+  mkdirSync(DEBUG_DIR, { recursive: true });
+  writeFileSync(join(DEBUG_DIR, `${name}_${Date.now()}.bin`), r.roh);
+  const alt = readdirSync(DEBUG_DIR).filter((f) => f.endsWith(".bin")).sort();
+  for (const f of alt.slice(0, Math.max(0, alt.length - DEBUG_MAX))) rmSync(join(DEBUG_DIR, f), { force: true });
+}
+
+async function baueMp4({ video, audio, ts, hevc }, sn, ziel) {
+  if (!video.length) throw new Error("keine dekodierbaren Videoframes (kein Keyframe mit VPS/SPS)");
   const fps = ts.length > 1 && ts.at(-1) > ts[0] ? ((ts.length - 1) * 1000) / (ts.at(-1) - ts[0]) : 15;
   const tmp = join(HIER, "roh", "dl", sn); // je Kamera eigener Ordner (parallel)
   mkdirSync(tmp, { recursive: true });
@@ -199,7 +250,7 @@ async function baueMp4(roh, sn, did, code, ziel) {
 
 async function ladeClip(st, dev, clip) {
   const sn = st.getSerial();
-  const ms = { teile: [], code: null, letzte: Date.now(), fertig: false };
+  const ms = { teile: [], code: null, codes: [], letzte: Date.now(), fertig: false };
   mitschnitt.set(sn, ms);
   st.p2pSession.sendCommandWithString({ commandType: 1024, strValue: clip.storage_path, strValueSub: st.rawStation.member.admin_user_id, channel: dev.getChannel() },
     { command: { name: "deviceStartDownload", value: { path: clip.storage_path } } });
@@ -224,7 +275,7 @@ async function ladeClip(st, dev, clip) {
   }
   if (!ms.code) throw new Error("kein Schlüssel-Code (Clip noch in Arbeit oder Pfad fehlt?)");
   if (!ms.teile.length) throw new Error("keine Daten");
-  return { roh: Buffer.concat(ms.teile), code: ms.code };
+  return { roh: Buffer.concat(ms.teile), code: ms.code, codes: ms.codes };
 }
 
 // Kamera neu starten, wenn sie Downloads annimmt, aber nichts mehr schickt (hängt nach Stunden Dauerbetrieb)
@@ -298,8 +349,10 @@ async function ladeStation(st) {
         for (let v = 1; v <= 3; v++) {
           try {
             const r = await ladeClip(st, dev, c);
-            const n = zaehleBilder(r.roh);
-            if (!best || n > best.n) best = { r, n };
+            const d = dekodiereClip(r, st.getSerial(), st.rawStation.p2p_did);
+            const n = d.video.length;
+            if (!n) diagnose(r, st.getSerial(), st.rawStation.p2p_did, `${st.getSerial()}_${c.record_id}`, c);
+            if (!best || n > best.n) best = { d, n };
             if (n >= soll * VOLL) break;
           } catch (e) { letzterFehler = e; }
           await warte(3);
@@ -307,11 +360,11 @@ async function ladeStation(st) {
         if (!best) throw letzterFehler;
         fehlerserie = 0;
         // eine bessere vorhandene Datei nie durch eine schlechtere ersetzen
-        if (alt >= best.n) {
+        if (alt > 0 && alt >= best.n) {
           console.log(`${kopf} nicht besser als vorhanden (${best.n}/${soll}, Datei ${Math.round(alt)})`);
           return { art: "unvollstaendig", text: `${zeit} ${Math.round(alt)}/${soll}`, grund: "Kamera liefert nicht mehr Bilder" };
         }
-        const info = await baueMp4(best.r.roh, st.getSerial(), st.rawStation.p2p_did, best.r.code, ziel);
+        const info = await baueMp4(best.d, st.getSerial(), ziel);
         ok++;
         const ganz = info.frames >= soll * VOLL;
         console.log(`${kopf} ${ganz ? "ok" : "UNVOLLSTÄNDIG"} (${info.frames}/${soll} Bilder, ${info.fps.toFixed(1)} fps, ${info.audio ? "mit" : "ohne"} Ton)`);
